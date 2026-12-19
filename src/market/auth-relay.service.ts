@@ -38,6 +38,13 @@ export interface WebAuthnAssertion {
   signatureHex: string;
 }
 
+/** Result of a single, non-blocking `getTransaction` lookup for a submitted hash. */
+export interface TxStatusResult {
+  status: 'pending' | 'success' | 'failed';
+  ledger?: number;
+  resultXdr?: string;
+}
+
 /**
  * Sponsors transactions authorized by a passkey smart-wallet address instead
  * of a classic keypair: this process pays the fee (its own keypair signs the
@@ -173,7 +180,12 @@ export class AuthRelayService {
    * assertion to the unsigned auth entry returned by `prepare`, rebuilds the
    * sponsored transaction, and submits it.  The wallet address is read back
    * from the entry XDR itself (not from a client-supplied field) to prevent
-   * spoofing. Calls `pollTransaction` internally to await confirmation.
+   * spoofing.
+   *
+   * Non-blocking: returns as soon as `sendTransaction` accepts the
+   * transaction, with `status: 'pending'`. Callers poll `txStatus(txHash)`
+   * (exposed as `GET /wallets/tx/:hash`) to learn when it lands in a ledger,
+   * so a slow or stuck transaction never holds the submit request open.
    */
   async submit(
     contractId: string,
@@ -183,7 +195,7 @@ export class AuthRelayService {
     validUntilLedgerSeq: number,
     assertion: WebAuthnAssertion,
     contractKind?: ContractKind,
-  ): Promise<{ txHash: string; walletAddress: string }> {
+  ): Promise<{ txHash: string; walletAddress: string; status: 'pending' }> {
     const unsignedEntry = xdr.SorobanAuthorizationEntry.fromXDR(entryXdr, 'base64');
 
     // Read the authorizing address back out of the entry itself rather than
@@ -228,32 +240,32 @@ export class AuthRelayService {
         throw new BadRequestException(`submit failed: ${JSON.stringify(sendRes.errorResult)}`);
       }
 
-      const finalRes = await this.pollTransaction(sendRes.hash);
-      if (finalRes.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-        throw new BadRequestException(`transaction ${sendRes.hash} did not succeed: ${finalRes.status}`);
-      }
-
-      return { txHash: sendRes.hash, walletAddress };
+      return { txHash: sendRes.hash, walletAddress, status: 'pending' as const };
     });
   }
 
   /**
-   * Polls the RPC node until the transaction is no longer `NOT_FOUND`
-   * (i.e. included in a ledger or failed), retrying up to `attempts` times
-   * with `delayMs` between each check. Throws if the transaction is never
-   * confirmed within the attempt budget.
+   * Single, non-blocking `getTransaction` lookup for a hash returned by
+   * `submit()`. `NOT_FOUND` means the network hasn't seen (or hasn't yet
+   * included) the transaction, so it maps to `pending`; `SUCCESS` carries the
+   * ledger and result XDR; `FAILED` maps to `failed`. Callers poll this
+   * themselves rather than holding a submit request open.
    */
-  private async pollTransaction(txHash: string, attempts = 30, delayMs = 2000): Promise<rpc.Api.GetTransactionResponse> {
-    for (let i = 0; i < attempts; i++) {
-      const res = await this.server.getTransaction(txHash);
-      if (res.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) {
-        return res;
-      }
-      if (i < attempts - 1) {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
+  async txStatus(txHash: string): Promise<TxStatusResult> {
+    const res = await this.server.getTransaction(txHash);
+    switch (res.status) {
+      case rpc.Api.GetTransactionStatus.SUCCESS:
+        return {
+          status: 'success',
+          ...(res.ledger !== undefined ? { ledger: res.ledger } : {}),
+          ...(res.resultXdr !== undefined ? { resultXdr: res.resultXdr } : {}),
+        };
+      case rpc.Api.GetTransactionStatus.FAILED:
+        return { status: 'failed' };
+      case rpc.Api.GetTransactionStatus.NOT_FOUND:
+      default:
+        return { status: 'pending' };
     }
-    return { status: rpc.Api.GetTransactionStatus.NOT_FOUND } as rpc.Api.GetTransactionResponse;
   }
 }
 

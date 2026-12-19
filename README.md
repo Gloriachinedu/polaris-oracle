@@ -179,6 +179,7 @@ header.
 | `POST` | `/wallets/deploy` | — | Gasless smart-wallet deploy |
 | `POST` | `/wallets/tx/prepare` | — | Step 1 of the sponsored-relay: build the auth entry to sign |
 | `POST` | `/wallets/tx/submit` | — | Step 2: submit the passkey-signed entry, sponsored |
+| `GET` | `/wallets/tx/:hash` | — | Poll a submitted sponsored transaction's status: `{ status: 'pending' \| 'success' \| 'failed', ledger?, resultXdr? }` (a malformed hash returns 400) |
 
 ### Email login (custodial)
 
@@ -254,10 +255,19 @@ there's no faucet-mint logic or token-admin key to manage.
 ### Passkey smart wallets
 
 `wallet.controller.ts` exposes the resolve/deploy/prepare/submit endpoints
-listed in [API reference](#api-reference) above. See `auth-relay.service.ts`'s
+listed in [API reference](#api-reference) above, plus `GET /wallets/tx/:hash`
+for polling a submitted transaction's status. See `auth-relay.service.ts`'s
 doc comment for the full two-round-trip protocol and why it's necessarily
 two round-trips (a passkey signature means an actual Face ID/Touch ID
 prompt in the browser, not a synchronous in-process callback).
+
+`POST /wallets/tx/submit` still waits for on-chain confirmation before
+returning (it polls `getTransaction` internally), so the response already
+carries the final outcome. `GET /wallets/tx/:hash` is a separate, single
+`getTransaction` lookup that maps the result to
+`{ status: 'pending' | 'success' | 'failed', ledger?, resultXdr? }` — useful
+for re-checking a hash after a dropped connection or a timeout, without
+holding the submit request open.
 
 Note: the embeddable market widget (`<iframe>`-able on any third-party
 site) lives in `polaris-frontend`'s `/embed/[id]`, **not** here — WebAuthn's

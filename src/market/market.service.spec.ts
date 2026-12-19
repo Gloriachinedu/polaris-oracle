@@ -169,6 +169,52 @@ describe('MarketService — settlement orchestration', () => {
     }
   });
 
+  it('calls oracle.waitForUpdate exactly settleRetryAttempts times on repeated failure, then falls through to cancel (#267)', async () => {
+    // Regression for #267: with settleRetryAttempts left undefined by the
+    // config factory, the retry loop body never ran at all, so trySettle
+    // returned without settling, persisting, or scheduling a cancel
+    // fallback. Here the config supplies a defined retry count and a
+    // persistent oracle failure must be retried exactly that many times
+    // before the cancel backstop takes over.
+    jest.useFakeTimers();
+    try {
+      const repo = makeRepo();
+      const stellar = {
+        settle: jest.fn(),
+        cancel: jest.fn().mockResolvedValue('CANCELTX'),
+        getMarketState: jest.fn().mockResolvedValue({ status: 'Open' }),
+      };
+      const oracle = {
+        isAvailable: true,
+        waitForUpdate: jest.fn().mockRejectedValue(new Error('oracle unavailable')),
+      };
+      const config = {
+        get: jest.fn((key: string) => {
+          const values: Record<string, unknown> = {
+            settleRetryAttempts: 3,
+            settleRetryDelayMs: 75_000,
+            settleTimeoutMs: 30_000,
+            reconcileReadAttempts: 3,
+            ledgerLagBufferMs: 8_000,
+          };
+          return values[key];
+        }),
+      } as unknown as ConfigService;
+      const svc = new MarketService(repo, stellar as any, oracle as any, config, new MarketEvents(), makeActivity());
+
+      const m = sample({ gracePeriodSecs: 60 });
+      svc.watch(m);
+      await jest.advanceTimersByTimeAsync(300_000);
+
+      expect(oracle.waitForUpdate).toHaveBeenCalledTimes(3); // settleRetryAttempts
+      expect(stellar.settle).not.toHaveBeenCalled();
+      expect(stellar.cancel).toHaveBeenCalledWith('CCONTRACT1');
+      expect(svc.get(m.contractId)?.status).toBe('cancelled');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('recovers from a transient settle failure on retry instead of falling straight to cancel', async () => {
     // The whole reason trySettle retries at all now: a blip that clears up
     // on its own (e.g. a Reflector staleness window that rolls forward)
