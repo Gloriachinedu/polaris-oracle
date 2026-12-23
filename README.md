@@ -155,6 +155,9 @@ header.
 | `POST` | `/markets/factory/run` | admin | Trigger a factory sweep on demand |
 | `POST` | `/markets/:id/settle` | admin | Settle against a live Lazer price |
 | `POST` | `/markets/:id/cancel` | admin | Cancel (liveness backstop) |
+| `POST` | `/markets/pending/retry` | admin | Retry every pending market — returns `{ processed: number, results: Array<{ contractId: string, outcome: 'cancel' \| 'settle', error?: string }> }` |
+| `POST` | `/markets/factory/pause` | admin | Pause automated market creation (recorded in the admin audit log) |
+| `POST` | `/markets/factory/resume` | admin | Resume automated market creation (recorded in the admin audit log) |
 
 ### Perpetuals
 
@@ -190,6 +193,15 @@ header.
 | `GET` | `/auth/email/me` | session cookie | Current session's identity |
 | `POST` | `/auth/email/trade` | session cookie | Sign + submit a trade with the custodial wallet |
 | `POST` | `/auth/email/logout` | session cookie | End the session |
+
+**Lockout behaviour.** Five wrong guesses against a login code lock that
+email out until the code's TTL expires. Resending a code during an active
+lockout does *not* reset the attempt counter — the lockout still holds
+until the original code expires. Once the TTL has passed, requesting a new
+code starts a fresh attempt counter, and that new code can be verified
+normally. The lockout is therefore time-bounded, not permanent: a user who
+mistypes five times regains access after the TTL, and an attacker can't
+lock a victim's email out indefinitely.
 
 ### Prices & admin
 
